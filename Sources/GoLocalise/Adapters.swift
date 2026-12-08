@@ -25,6 +25,15 @@ public protocol OTATransport: Sendable {
 public protocol PersistentCacheAdapter: Sendable {
   func read(key: String) async throws -> Data?
   func writeAtomically(key: String, data: Data) async throws
+  /// Forgets the saved value, e.g. when the project turned OTA off.
+  func remove(key: String) async throws
+}
+
+extension PersistentCacheAdapter {
+  /// For adapters written before `remove(key:)`: an empty value reads back as no saved release.
+  public func remove(key: String) async throws {
+    try await writeAtomically(key: key, data: Data())
+  }
 }
 
 public protocol BundledTranslationAdapter: Sendable {
@@ -80,6 +89,10 @@ public actor MemoryCacheAdapter: PersistentCacheAdapter {
   public func writeAtomically(key: String, data: Data) {
     values[key] = data
   }
+
+  public func remove(key: String) {
+    values[key] = nil
+  }
 }
 
 public struct FileCacheAdapter: PersistentCacheAdapter {
@@ -101,6 +114,12 @@ public struct FileCacheAdapter: PersistentCacheAdapter {
 
   public func writeAtomically(key: String, data: Data) async throws {
     try data.write(to: fileURL(key), options: [.atomic])
+  }
+
+  public func remove(key: String) async throws {
+    let url = fileURL(key)
+    guard FileManager.default.fileExists(atPath: url.path) else { return }
+    try FileManager.default.removeItem(at: url)
   }
 
   private func fileURL(_ key: String) -> URL {

@@ -145,6 +145,17 @@ public enum RefreshResult: Equatable, Sendable {
   case updated(release: Int)
   case unchanged(release: Int?)
   case failed(message: String)
+  /// The project turned OTA off in GoLocalise (HTTP 410, code `ota_disabled`). The client dropped
+  /// the text it had saved for this locale, so lookups fall back to the bundled text until OTA is
+  /// turned on again and a later refresh downloads a release.
+  case disabled
+}
+
+/// Code in the body of the 410 GoLocalise answers while a project's OTA is turned off.
+let otaDisabledCode = "ota_disabled"
+
+struct OTAErrorBody: Decodable {
+  let code: String?
 }
 
 enum SDKError: Error, LocalizedError {

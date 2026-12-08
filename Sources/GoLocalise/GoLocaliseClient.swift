@@ -90,6 +90,12 @@ public final class GoLocaliseClient: @unchecked Sendable {
       if manifestResponse.status == 304 {
         return .unchanged(release: previous?.manifest.release)
       }
+      if isOTADisabled(manifestResponse) {
+        // Turned off on purpose: forget the saved release so the app shows its bundled text.
+        try? await configuration.cache.remove(key: cacheKey(locale))
+        clearState(ifLocaleIs: locale)
+        return .disabled
+      }
       try requireSuccess(manifestResponse, resource: "manifest")
       let manifest = try JSONDecoder().decode(OTAManifest.self, from: manifestResponse.body)
       try validate(manifest: manifest, locale: locale)
@@ -183,6 +189,25 @@ public final class GoLocaliseClient: @unchecked Sendable {
     for name in names {
       for (key, value) in snapshot[name] ?? [:] {
         result.append(GoLocaliseTranslationEntry(key: key, namespace: name, value: value))
+      }
+    }
+    return result.sorted {
+      $0.namespace == $1.namespace ? $0.key < $1.key : $0.namespace < $1.namespace
+    }
+  }
+
+  /// The release's plural messages as written in GoLocalise (`{count}`/`{0}` placeholders, one text per
+  /// plural form), for apps that read plurals through their own resources (Compose Multiplatform).
+  public func pluralTranslations(namespace: String? = nil) -> [GoLocalisePluralEntry] {
+    lock.lock()
+    let snapshot = state?.artifact.pluralMessages ?? [:]
+    lock.unlock()
+    let names = namespace.map { [$0] } ?? Array(snapshot.keys)
+    var result: [GoLocalisePluralEntry] = []
+    for name in names {
+      for (key, plural) in snapshot[name] ?? [:] {
+        result.append(
+          GoLocalisePluralEntry(key: key, namespace: name, variable: plural.variable, forms: plural.forms))
       }
     }
     return result.sorted {
@@ -371,6 +396,11 @@ public final class GoLocaliseClient: @unchecked Sendable {
     return headers
   }
 
+  private func isOTADisabled(_ response: OTAHTTPResponse) -> Bool {
+    guard response.status == 410 else { return false }
+    return (try? JSONDecoder().decode(OTAErrorBody.self, from: response.body))?.code == otaDisabledCode
+  }
+
   private func requireSuccess(_ response: OTAHTTPResponse, resource: String) throws {
     guard (200..<300).contains(response.status) else {
       throw SDKError.http(resource: resource, status: response.status)
@@ -428,6 +458,15 @@ public struct GoLocaliseTranslationEntry: Equatable, Sendable {
   public let key: String
   public let namespace: String
   public let value: String
+}
+
+public struct GoLocalisePluralEntry: Equatable, Sendable {
+  public let key: String
+  public let namespace: String
+  /// The count's placeholder name (`count` in `{count} days`).
+  public let variable: String
+  /// Text per plural form: `zero`, `one`, `two`, `few`, `many`, `other`.
+  public let forms: [String: String]
 }
 
 private func pluralCategory(locale: String, count: Double) -> String {

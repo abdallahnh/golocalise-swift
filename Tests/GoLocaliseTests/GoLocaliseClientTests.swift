@@ -215,6 +215,14 @@ final class GoLocaliseClientTests: XCTestCase {
       "7 عناصر لـ المتجر"
     )
     XCTAssertEqual(
+      client.pluralTranslations(),
+      [
+        GoLocalisePluralEntry(
+          key: fixture.key, namespace: fixture.namespace, variable: "count", forms: plural.forms)
+      ]
+    )
+    XCTAssertEqual(client.pluralTranslations(namespace: "other-namespace"), [])
+    XCTAssertEqual(
       client.translation(for: fixture.key, namespace: fixture.namespace, count: 2),
       "عنصران"
     )
@@ -268,6 +276,52 @@ final class GoLocaliseClientTests: XCTestCase {
       XCTAssertEqual(
         client.translation(for: fixture.key, namespace: fixture.namespace), fixture.englishA)
     }
+  }
+
+  func testOTATurnedOffDropsSavedTextAndFallsBackToBundled() async throws {
+    let cache = MemoryCacheAdapter()
+    let transport = QueueTransport()
+    let first = try release(1, locale: "en", value: fixture.englishB)
+    await transport.enqueue(.response(first.manifest), .response(first.artifact))
+    let bundled = DictionaryBundledTranslations(["en": ["common": [fixture.key: fixture.englishA]]])
+    let client = try makeClient(transport: transport, cache: cache, bundled: bundled)
+    _ = await client.initialize()
+    XCTAssertEqual(client.translation(for: fixture.key, namespace: fixture.namespace), fixture.englishB)
+
+    let disabledBody = Data(#"{"statusCode":410,"error":"Gone","code":"ota_disabled"}"#.utf8)
+    await transport.enqueue(.response(OTAHTTPResponse(status: 410, body: disabledBody)))
+    let result = await client.refresh()
+    XCTAssertEqual(result, .disabled)
+    XCTAssertNil(client.currentRelease)
+    XCTAssertEqual(client.translation(for: fixture.key, namespace: fixture.namespace), fixture.englishA)
+
+    // The saved release is gone too: a restart without network shows bundled text.
+    let offline = QueueTransport()
+    let restarted = try makeClient(transport: offline, cache: cache, bundled: bundled)
+    _ = await restarted.initialize()
+    XCTAssertNil(restarted.currentRelease)
+    XCTAssertEqual(restarted.translation(for: fixture.key, namespace: fixture.namespace), fixture.englishA)
+  }
+
+  func testOther410KeepsLastKnownGood() async throws {
+    let transport = QueueTransport()
+    let first = try release(1, locale: "en", value: fixture.englishA)
+    await transport.enqueue(.response(first.manifest), .response(first.artifact))
+    let client = try makeClient(transport: transport)
+    _ = await client.initialize()
+    await transport.enqueue(.response(OTAHTTPResponse(status: 410, body: Data(#"{"code":"other"}"#.utf8))))
+    guard case .failed = await client.refresh() else { return XCTFail("Expected a failure") }
+    XCTAssertEqual(client.currentRelease, 1)
+  }
+
+  func testFileCacheAdapterRemove() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let cache = try FileCacheAdapter(directory: directory)
+    try await cache.writeAtomically(key: "k", data: Data("v".utf8))
+    try await cache.remove(key: "k")
+    let value = try await cache.read(key: "k")
+    XCTAssertNil(value)
+    try await cache.remove(key: "k")
   }
 
   func testMalformedManifestArtifactHashAndScopeAreRejected() async throws {
